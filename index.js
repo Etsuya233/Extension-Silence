@@ -10,13 +10,21 @@ jQuery(() => {
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
-            <label class="checkbox_label">
-                <input type="checkbox" class="silence-player-autostart">
-                Start playback automatically
-            </label>
-            <div class="silence-player-audio"></div>
-            <button type="button" class="menu_button silence-player-rebuild">Rebuild Audio &amp; Play</button>
-            <div class="silence-player-status" role="status" hidden></div>
+            <div class="silence-player-panel">
+                <div class="silence-player-transport">
+                    <div class="silence-player-audio"></div>
+                    <button type="button" class="silence-player-rebuild">
+                        <i class="fa-solid fa-arrow-rotate-right" aria-hidden="true"></i>
+                        Rebuild Audio &amp; Play
+                    </button>
+                </div>
+                <label class="silence-player-option">
+                    <input type="checkbox" role="switch" class="silence-player-autostart">
+                    <span class="silence-player-switch" aria-hidden="true"></span>
+                    <span>Start playback automatically</span>
+                </label>
+                <div class="silence-player-status" role="status" hidden></div>
+            </div>
         </div>
     </div>`).appendTo(container);
 
@@ -40,6 +48,7 @@ jQuery(() => {
         player.loop = true;
         player.preload = 'none';
         player.src = audioUrl;
+        player.setAttribute('aria-label', 'Silent audio');
         player.addEventListener('playing', () => {
             if (player === audio) {
                 cancelAutoplayRetry();
