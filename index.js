@@ -130,13 +130,24 @@ jQuery(() => {
                 ch_name: 'silence-player',
                 filename: `cover-${Date.now()}-${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`,
             }),
+        }).catch(error => {
+            throw new Error(`Could not reach the upload endpoint. ${error.message}`, { cause: error });
         });
-        if (!response.ok) throw new Error(`Cover upload failed with HTTP ${response.status}`);
-        const { path } = await response.json();
-        if (typeof path !== 'string' || !path.startsWith('/user/images/')) {
-            throw new Error('Cover upload did not return an image path');
+        const result = await response.json().catch(() => undefined);
+        if (!response.ok) {
+            const serverMessage = typeof result?.error === 'string' ? result.error.trim().slice(0, 180) : '';
+            const hint = response.status === 413 ? ' Choose a smaller image.' : '';
+            throw new Error(`HTTP ${response.status}.${serverMessage ? ` ${serverMessage}` : ''}${hint}`);
         }
-        return path;
+        if (result === undefined) {
+            throw new Error('The upload endpoint returned a response that was not JSON.');
+        }
+        // TauriTavern returns a relative path; SillyTavern includes the leading slash.
+        const path = result?.path;
+        if (typeof path !== 'string' || !/^\/?user\/images\/.+/.test(path)) {
+            throw new Error('The server did not return a user image path.');
+        }
+        return path.startsWith('/') ? path : `/${path}`;
     }
 
     function clearMediaMetadata() {
@@ -272,8 +283,8 @@ jQuery(() => {
             try {
                 trackInfo.coverPath = await uploadCover(draftCover);
             } catch (error) {
-                showTrackStatus('Could not upload the cover. Try saving again.');
-                console.warn('[Silence Player] Could not upload artwork:', error);
+                showTrackStatus(`Could not upload the cover. ${error.message}`);
+                console.warn('[Silence Player] Could not upload artwork.', error.message, error);
                 return;
             } finally {
                 fields.disabled = false;
