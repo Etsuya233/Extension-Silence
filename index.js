@@ -1,7 +1,11 @@
 jQuery(() => {
-    const { extensionSettings, saveSettingsDebounced } = SillyTavern.getContext();
+    const { extensionSettings, getRequestHeaders, saveSettingsDebounced } = SillyTavern.getContext();
     const settings = extensionSettings.silence_player ??= {};
-    const audioUrl = new URL('./silence.m4a', import.meta.url).href;
+    // STE Voice identifies this player by the same-origin path in its src attribute.
+    const audioPath = new URL('./silence.m4a', import.meta.url).pathname;
+    const mediaSession = typeof MediaMetadata === 'function' ? navigator.mediaSession : undefined;
+    const coverFormats = new Map([['image/jpeg', 'jpg'], ['image/png', 'png']]);
+    const maxCoverSize = 5 * 1024 * 1024;
     const container = document.getElementById('silence_container') ?? document.getElementById('extensions_settings');
     const drawer = $(`
     <div class="inline-drawer">
@@ -24,14 +28,59 @@ jQuery(() => {
                     <span>Start playback automatically</span>
                 </label>
                 <div class="silence-player-status" role="status" hidden></div>
+                <details class="silence-player-track">
+                    <summary>Track information</summary>
+                    <form class="silence-player-track-form">
+                        <fieldset>
+                            <div class="silence-player-cover-row">
+                                <div class="silence-player-cover">
+                                    <i class="fa-solid fa-compact-disc" aria-hidden="true"></i>
+                                    <img alt="Cover preview" hidden>
+                                </div>
+                                <div>
+                                    <div class="silence-player-track-actions">
+                                        <input type="file" accept="image/jpeg,image/png" aria-label="Cover image" hidden>
+                                        <button type="button" class="menu_button silence-player-choose-cover">Choose cover</button>
+                                        <button type="button" class="menu_button silence-player-remove-cover" hidden>Remove cover</button>
+                                    </div>
+                                    <small>JPG or PNG, up to 5 MB</small>
+                                </div>
+                            </div>
+                            <div class="silence-player-track-fields">
+                                <label>Track title<input type="text" name="title" class="text_pole" maxlength="120"></label>
+                                <label>Album<input type="text" name="album" class="text_pole" maxlength="120"></label>
+                                <label>Author / artist<input type="text" name="author" class="text_pole" maxlength="120"></label>
+                                <label>Composer<input type="text" name="composer" class="text_pole" maxlength="120"></label>
+                            </div>
+                            <button type="submit" class="menu_button">Save track information</button>
+                        </fieldset>
+                        <div class="silence-player-status silence-player-track-status" role="status" hidden></div>
+                    </form>
+                </details>
             </div>
         </div>
     </div>`).appendTo(container);
 
     const controls = drawer.find('.inline-drawer-content')[0];
-    const status = drawer.find('.silence-player-status')[0];
+    const status = drawer.find('.silence-player-panel > .silence-player-status')[0];
+    const form = drawer.find('.silence-player-track-form')[0];
+    const fields = form.querySelector('fieldset');
+    const coverInput = form.querySelector('input[type="file"]');
+    const coverPreview = form.querySelector('.silence-player-cover img');
+    const coverPlaceholder = form.querySelector('.silence-player-cover i');
+    const removeCover = form.querySelector('.silence-player-remove-cover');
+    const trackStatus = form.querySelector('.silence-player-track-status');
+    let draftCover = settings.trackInfo?.coverPath ?? '';
+    let previewUrl = '';
+    let silenceIsCurrent = false;
+    let publishedMetadata = null;
     let audio = createAudio();
     drawer.find('.silence-player-audio').append(audio);
+
+    for (const input of form.querySelectorAll('input[type="text"]')) {
+        input.value = settings.trackInfo?.[input.name] ?? '';
+    }
+    showCover(draftCover);
 
     function showStatus(message) {
         status.textContent = message;
@@ -42,17 +91,96 @@ jQuery(() => {
         document.removeEventListener('click', retryAutoplay, true);
     }
 
+    function showTrackStatus(message) {
+        trackStatus.textContent = message;
+        trackStatus.hidden = !message;
+    }
+
+    function showCover(src) {
+        if (src) {
+            coverPreview.src = src;
+        } else {
+            coverPreview.removeAttribute('src');
+        }
+        coverPreview.hidden = !src;
+        coverPlaceholder.hidden = Boolean(src);
+        removeCover.hidden = !src;
+    }
+
+    function setCoverDraft(cover, nextPreviewUrl = '') {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        draftCover = cover;
+        previewUrl = nextPreviewUrl;
+        showCover(previewUrl || draftCover);
+    }
+
+    async function uploadCover(file) {
+        const image = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result.split(',')[1]);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+        const response = await fetch('/api/images/upload', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({
+                image,
+                format: coverFormats.get(file.type),
+                ch_name: 'silence-player',
+                filename: `cover-${Date.now()}-${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`,
+            }),
+        });
+        if (!response.ok) throw new Error(`Cover upload failed with HTTP ${response.status}`);
+        const { path } = await response.json();
+        if (typeof path !== 'string' || !path.startsWith('/user/images/')) {
+            throw new Error('Cover upload did not return an image path');
+        }
+        return path;
+    }
+
+    function clearMediaMetadata() {
+        if (publishedMetadata && mediaSession.metadata === publishedMetadata) {
+            mediaSession.metadata = null;
+        }
+        publishedMetadata = null;
+    }
+
+    function applyMediaMetadata() {
+        if (!mediaSession) return;
+        const { title, album, author, composer, coverPath } = settings.trackInfo ?? {};
+        if (!title && !album && !author && !composer && !coverPath) {
+            clearMediaMetadata();
+            return;
+        }
+        publishedMetadata = new MediaMetadata({
+            title: title || 'Silence Player',
+            artist: author || composer || '',
+            album: album || '',
+            artwork: coverPath ? [{ src: new URL(coverPath, document.baseURI).href }] : [],
+        });
+        mediaSession.metadata = publishedMetadata;
+    }
+
     function createAudio() {
         const player = document.createElement('audio');
         player.controls = true;
         player.loop = true;
         player.preload = 'none';
-        player.src = audioUrl;
+        player.src = audioPath;
         player.setAttribute('aria-label', 'Silent audio');
         player.addEventListener('playing', () => {
             if (player === audio) {
+                silenceIsCurrent = true;
                 cancelAutoplayRetry();
                 showStatus('');
+                applyMediaMetadata();
+            }
+        });
+        player.addEventListener('pause', () => {
+            if (player === audio && player.paused) {
+                silenceIsCurrent = false;
+                clearMediaMetadata();
             }
         });
         return player;
@@ -86,6 +214,79 @@ jQuery(() => {
         }
     }
 
+    if (mediaSession) {
+        // Media Session is shared by all players in this document, including STE Voice.
+        document.addEventListener('playing', (event) => {
+            if (event.target instanceof HTMLMediaElement && event.target !== audio) {
+                silenceIsCurrent = false;
+                clearMediaMetadata();
+            }
+        }, true);
+    }
+
+    form.querySelector('.silence-player-choose-cover').addEventListener('click', () => coverInput.click());
+    coverInput.addEventListener('change', async () => {
+        const file = coverInput.files[0];
+        coverInput.value = '';
+        if (!file) return;
+        if (!coverFormats.has(file.type) || file.size > maxCoverSize) {
+            showTrackStatus('Choose a JPG or PNG image up to 5 MB.');
+            return;
+        }
+
+        fields.disabled = true;
+        const url = URL.createObjectURL(file);
+        try {
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+            setCoverDraft(file, url);
+            showTrackStatus('');
+        } catch {
+            URL.revokeObjectURL(url);
+            showTrackStatus('Could not open this image. Choose another cover.');
+        } finally {
+            fields.disabled = false;
+        }
+    });
+
+    removeCover.addEventListener('click', () => {
+        setCoverDraft('');
+        showTrackStatus('');
+    });
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (fields.disabled) return;
+        const values = new FormData(form);
+        const trackInfo = {
+            title: values.get('title').trim(),
+            album: values.get('album').trim(),
+            author: values.get('author').trim(),
+            composer: values.get('composer').trim(),
+            coverPath: draftCover,
+        };
+        if (draftCover instanceof File) {
+            fields.disabled = true;
+            showTrackStatus('Uploading cover…');
+            try {
+                trackInfo.coverPath = await uploadCover(draftCover);
+            } catch (error) {
+                showTrackStatus('Could not upload the cover. Try saving again.');
+                console.warn('[Silence Player] Could not upload artwork:', error);
+                return;
+            } finally {
+                fields.disabled = false;
+            }
+        }
+
+        settings.trackInfo = trackInfo;
+        setCoverDraft(trackInfo.coverPath);
+        saveSettingsDebounced();
+        if (silenceIsCurrent && !audio.paused) applyMediaMetadata();
+        showTrackStatus('Track information updated.');
+    });
+
     drawer.find('.silence-player-autostart').prop('checked', settings.autoStart !== false).on('change', function () {
         settings.autoStart = this.checked;
         if (!settings.autoStart) {
@@ -98,6 +299,8 @@ jQuery(() => {
     drawer.find('.silence-player-rebuild').on('click', () => {
         cancelAutoplayRetry();
         showStatus('');
+        silenceIsCurrent = false;
+        clearMediaMetadata();
 
         const previousAudio = audio;
         audio = createAudio();
