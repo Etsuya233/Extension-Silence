@@ -17,9 +17,13 @@ jQuery(() => {
             <div class="silence-player-panel">
                 <div class="silence-player-transport">
                     <div class="silence-player-audio"></div>
+                    <button type="button" class="silence-player-toggle">
+                        <i class="fa-solid fa-play" aria-hidden="true"></i>
+                        <span>Play</span>
+                    </button>
                     <button type="button" class="silence-player-rebuild">
                         <i class="fa-solid fa-arrow-rotate-right" aria-hidden="true"></i>
-                        Rebuild Audio &amp; Play
+                        <span>Rebuild &amp; Play</span>
                     </button>
                 </div>
                 <label class="silence-player-option">
@@ -62,6 +66,7 @@ jQuery(() => {
     </div>`).appendTo(container);
 
     const controls = drawer.find('.inline-drawer-content')[0];
+    const toggle = drawer.find('.silence-player-toggle')[0];
     const status = drawer.find('.silence-player-panel > .silence-player-status')[0];
     const form = drawer.find('.silence-player-track-form')[0];
     const fields = form.querySelector('fieldset');
@@ -173,6 +178,11 @@ jQuery(() => {
         mediaSession.metadata = publishedMetadata;
     }
 
+    function updatePlaybackButton() {
+        toggle.querySelector('i').className = audio.paused ? 'fa-solid fa-play' : 'fa-solid fa-pause';
+        toggle.querySelector('span').textContent = audio.paused ? 'Play' : 'Pause';
+    }
+
     function createAudio() {
         const player = document.createElement('audio');
         player.controls = true;
@@ -180,6 +190,8 @@ jQuery(() => {
         player.preload = 'none';
         player.src = audioPath;
         player.setAttribute('aria-label', 'Silent audio');
+        player.addEventListener('play', updatePlaybackButton);
+        player.addEventListener('pause', updatePlaybackButton);
         player.addEventListener('playing', () => {
             if (player === audio) {
                 silenceIsCurrent = true;
@@ -210,7 +222,7 @@ jQuery(() => {
         try {
             await player.play();
         } catch (error) {
-            if (player !== audio) {
+            if (player !== audio || (error.name === 'AbortError' && player.paused)) {
                 return;
             }
             if (isStartup && error.name === 'NotAllowedError') {
@@ -220,7 +232,7 @@ jQuery(() => {
                 }
                 return;
             }
-            showStatus('Could not start playback. Try Rebuild Audio & Play.');
+            showStatus('Could not start playback. Try Rebuild & Play.');
             console.warn('[Silence Player] Could not start playback:', error);
         }
     }
@@ -307,6 +319,16 @@ jQuery(() => {
         saveSettingsDebounced();
     });
 
+    toggle.addEventListener('click', () => {
+        cancelAutoplayRetry();
+        showStatus('');
+        if (audio.paused) {
+            void playAudio(audio);
+        } else {
+            audio.pause();
+        }
+    });
+
     drawer.find('.silence-player-rebuild').on('click', () => {
         cancelAutoplayRetry();
         showStatus('');
@@ -315,6 +337,7 @@ jQuery(() => {
 
         const previousAudio = audio;
         audio = createAudio();
+        updatePlaybackButton();
         previousAudio.pause();
         previousAudio.removeAttribute('src');
         previousAudio.load();
